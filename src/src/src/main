@@ -1,0 +1,147 @@
+import { createClient } from '@supabase/supabase-js';
+import './style.css';
+
+const supabase = createClient(
+  import.meta.env.VITE_SUPABASE_URL,
+  import.meta.env.VITE_SUPABASE_ANON_KEY
+);
+
+document.querySelector('#app').innerHTML = `
+<main>
+<h1>Two Hearts, One Canvas ♥</h1>
+<p>A little place for the two of you to create together.</p>
+
+<input id="room" placeholder="Enter room code">
+<button id="join">Join room</button>
+
+<div class="tools">
+<input type="color" id="color" value="#e94f86">
+<input type="range" id="size" min="2" max="30" value="6">
+<button id="undo">Undo</button>
+<button id="clear">Clear</button>
+<button id="save">Save drawing</button>
+</div>
+
+<canvas id="canvas" width="1000" height="600"></canvas>
+
+<h2>Leave a little love note 💌</h2>
+<textarea id="note" placeholder="Write something sweet"></textarea>
+<button id="saveNote">Save note</button>
+<div id="notes"></div>
+
+<h2>Voice messages 🎙️</h2>
+<button id="record">Record</button>
+<button id="stop">Stop</button>
+<audio id="audio" controls></audio>
+</main>
+`;
+
+const canvas = document.querySelector('#canvas');
+const ctx = canvas.getContext('2d');
+let drawing = false, last = null, channel = null;
+let history = [];
+
+function saveHistory() {
+  history.push(ctx.getImageData(0,0,canvas.width,canvas.height));
+}
+
+function draw(a,b,color,size) {
+  ctx.strokeStyle=color;
+  ctx.lineWidth=size;
+  ctx.lineCap='round';
+  ctx.beginPath();
+  ctx.moveTo(a.x,a.y);
+  ctx.lineTo(b.x,b.y);
+  ctx.stroke();
+}
+
+function point(e) {
+  const r=canvas.getBoundingClientRect();
+  return {
+    x:(e.clientX-r.left)*canvas.width/r.width,
+    y:(e.clientY-r.top)*canvas.height/r.height
+  };
+}
+
+canvas.onpointerdown=e=>{
+  drawing=true;
+  last=point(e);
+  saveHistory();
+};
+
+canvas.onpointermove=e=>{
+  if(!drawing)return;
+  const p=point(e);
+  const color=document.querySelector('#color').value;
+  const size=Number(document.querySelector('#size').value);
+  draw(last,p,color,size);
+  if(channel) channel.send({
+    type:'broadcast',
+    event:'draw',
+    payload:{a:last,b:p,color,size}
+  });
+  last=p;
+};
+
+canvas.onpointerup=()=>drawing=false;
+canvas.onpointercancel=()=>drawing=false;
+
+document.querySelector('#join').onclick=async()=>{
+  const room=document.querySelector('#room').value.trim();
+  if(!room)return alert('Enter a room code');
+  channel=supabase.channel(room);
+  channel.on('broadcast',{event:'draw'},({payload})=>{
+    draw(payload.a,payload.b,payload.color,payload.size);
+  });
+  await channel.subscribe();
+  alert('Room joined!');
+};
+
+document.querySelector('#clear').onclick=()=>{
+  saveHistory();
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  if(channel)channel.send({type:'broadcast',event:'clear'});
+};
+
+document.querySelector('#undo').onclick=()=>{
+  const previous=history.pop();
+  if(previous)ctx.putImageData(previous,0,0);
+};
+
+document.querySelector('#save').onclick=()=>{
+  const a=document.createElement('a');
+  a.download='our-drawing.png';
+  a.href=canvas.toDataURL();
+  a.click();
+};
+
+document.querySelector('#saveNote').onclick=()=>{
+  const note=document.querySelector('#note').value.trim();
+  if(!note)return;
+  const p=document.createElement('p');
+  p.textContent=note;
+  document.querySelector('#notes').prepend(p);
+  if(channel)channel.send({
+    type:'broadcast',event:'note',payload:{note}
+  });
+  document.querySelector('#note').value='';
+};
+
+let recorder,chunks=[];
+
+document.querySelector('#record').onclick=async()=>{
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  recorder=new MediaRecorder(stream);
+  chunks=[];
+  recorder.ondataavailable=e=>chunks.push(e.data);
+  recorder.onstop=()=>{
+    const blob=new Blob(chunks);
+    document.querySelector('#audio').src=URL.createObjectURL(blob);
+    stream.getTracks().forEach(t=>t.stop());
+  };
+  recorder.start();
+};
+
+document.querySelector('#stop').onclick=()=>{
+  if(recorder && recorder.state==='recording')recorder.stop();
+};
